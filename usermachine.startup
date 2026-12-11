@@ -1,0 +1,27 @@
+#!/bin/sh
+#ip link set lo up
+#ip link set eth0 up
+#ip addr replace 10.5.20.2/24 dev eth0
+#ip route replace default via 10.5.20.1
+
+
+# Configure DNS
+#echo "nameserver 8.8.8.8" > /etc/resolv.conf # DNS server
+#echo "nameserver 1.1.1.1" >> /etc/resolv.conf # DNS server
+
+#echo "Usermachine: 10.5.20.2/24, VLAN 20, GW 10.5.20.1"
+
+#DISPLAY=:1 xfce4-terminal &
+
+#!/bin/sh
+ip link set lo up
+ip link set eth0 up
+
+# Request IP address, subnet mask, and default gateway via DHCP
+dhclient -4 -1 eth0
+
+# Configure DNS
+echo "nameserver 8.8.8.8" > /etc/resolv.conf
+echo "nameserver 1.1.1.1" >> /etc/resolv.conf
+
+echo "Usermachine DHCP requested on eth0 (VLAN 20)"

@@ -1,0 +1,94 @@
+#!/bin/bash
+set -e
+
+# Configure network interface
+ip link set lo up
+ip link set eth0 up
+ip addr replace 10.34.50.2/24 dev eth0
+
+CONF=/etc/freeradius/3.0
+PERSIST=/shared/radius-sql
+
+# Check FreeRADIUS configuration
+if [ ! -f "$CONF/clients.conf" ]; then
+    echo "ERROR: FreeRADIUS configuration missing"
+    exit 1
+fi
+
+# Configure RADIUS client
+if ! grep -q 'client kathara_ovs_nac {' "$CONF/clients.conf"; then
+cat >> "$CONF/clients.conf" <<'EOF'
+
+client kathara_ovs_nac {
+    ipaddr = 10.34.50.1
+    secret = ReplaceWithStrongLabSecret2026
+    shortname = kathara-nac
+}
+EOF
+fi
+
+# Install the FreeRADIUS MySQL driver if missing.
+# Debs are cached in /shared/debs so later runs (even after kathara lclean) work offline.
+have_driver() { ls /usr/lib/freeradius/rlm_sql_mysql.so /usr/lib/*/freeradius/rlm_sql_mysql.so >/dev/null 2>&1; }
+if ! have_driver; then
+    if ls /shared/debs/*.deb >/dev/null 2>&1; then
+        dpkg -i /shared/debs/*.deb || true
+    fi
+fi
+if ! have_driver; then
+    echo "nameserver 8.8.8.8" > /etc/resolv.conf
+    for i in $(seq 1 12); do
+        if apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y -d freeradius-mysql; then
+            mkdir -p /shared/debs
+            cp /var/cache/apt/archives/*.deb /shared/debs/ 2>/dev/null || true
+            DEBIAN_FRONTEND=noninteractive apt-get install -y freeradius-mysql && break
+        fi
+        echo "freeradius-mysql install failed (attempt $i/12), retrying in 5s..."
+        sleep 5
+    done
+fi
+if [ ! -f /usr/lib/freeradius/rlm_sql_mysql.so ]; then
+    FOUND=$(find /usr/lib -name rlm_sql_mysql.so 2>/dev/null | head -n 1)
+    if [ -n "$FOUND" ]; then
+        ln -sf "$FOUND" /usr/lib/freeradius/rlm_sql_mysql.so
+    else
+        echo "ERROR: rlm_sql_mysql.so missing and could not be installed"
+        exit 1
+    fi
+fi
+
+# Check persistent SQL configuration
+if [ ! -f "$PERSIST/sql" ]; then
+    echo "ERROR: Persistent SQL configuration missing"
+    exit 1
+fi
+
+# Restore SQL configuration
+cp "$PERSIST/sql" "$CONF/mods-available/sql"
+
+# Set SQL configuration permissions
+chown root:freerad "$CONF/mods-available/sql"
+chmod 640 "$CONF/mods-available/sql"
+
+# Enable SQL module
+ln -sfn ../mods-available/sql "$CONF/mods-enabled/sql"
+
+# Disable local file-based credential retrieval
+for SITE in default inner-tunnel; do
+    sed -i -E \
+        's/^([[:space:]]*)files[[:space:]]*$/\1# files/' \
+        "$CONF/sites-enabled/$SITE"
+done
+
+# Remove previously configured local student credentials
+sed -i '/^nacstudent Cleartext-Password/d' \
+    "$CONF/mods-config/files/authorize"
+
+# Validate FreeRADIUS configuration
+freeradius -XC
+
+# Start FreeRADIUS
+# Supervisor: restarts FreeRADIUS if it is killed (pkill -x freeradius)
+if ! pgrep -f '^/bin/bash /shared/radius-supervisor.sh$' >/dev/null 2>&1; then
+    nohup /bin/bash /shared/radius-supervisor.sh >/dev/null 2>&1 &
+fi
